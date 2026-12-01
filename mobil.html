@@ -200,6 +200,110 @@ let state={ user:null, projectId:null, project:null, view:'plans' };
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+// ---- Speicher-Zugriff, vorbereitet für einen privaten Bucket 'files' ----
+// Gespeicherte Adressen bleiben die öffentlichen URLs (…/object/public/files/<pfad>). Solange der
+// Bucket öffentlich ist, läuft alles wie bisher. Antwortet der Speicher mit 400/401/403/404, wird
+// mit Anmeldung über …/object/authenticated/files/<pfad> bzw. eine signierte URL nachgeladen.
+const _STORAGE_PUB='/storage/v1/object/public/files/';
+const _STORAGE_AUTH='/storage/v1/object/authenticated/files/';
+let _storagePrivat=false;
+try{ _storagePrivat=sessionStorage.getItem('bv_storage_privat')==='1'; }catch(e){}
+function _merkeStoragePrivat(){
+  _storagePrivat=true;
+  try{ sessionStorage.setItem('bv_storage_privat','1'); }catch(e){}
+}
+// Liefert den Pfad im Bucket (roh, wie in der URL) oder null, wenn keine Speicher-URL.
+function _storagePfad(url){
+  if(typeof url!=='string') return null;
+  const i=url.indexOf(_STORAGE_PUB);
+  if(i<0) return null;
+  const p=url.slice(i+_STORAGE_PUB.length).split(/[?#]/)[0];
+  return p||null;
+}
+async function _storageToken(){
+  if(!_sb||MOB_TEST_MODE_OVERRIDE) return null;
+  try{ const {data}=await _sb.auth.getSession(); return data?.session?.access_token||null; }catch(e){ return null; }
+}
+const _signedCache=new Map();
+// Signierte URL (1 h, zwischengespeichert) für eine öffentliche Speicher-URL; sonst null.
+async function _signedStorageUrl(url){
+  const pfad=_storagePfad(url);
+  if(!pfad||!_sb||MOB_TEST_MODE_OVERRIDE) return null;
+  const hit=_signedCache.get(pfad);
+  if(hit&&hit.bis>Date.now()) return hit.url;
+  let rein=pfad; try{ rein=decodeURIComponent(pfad); }catch(e){}
+  try{
+    const {data,error}=await _sb.storage.from('files').createSignedUrl(rein,3600);
+    if(error||!data?.signedUrl) return null;
+    _signedCache.set(pfad,{url:data.signedUrl,bis:Date.now()+50*60*1000});
+    return data.signedUrl;
+  }catch(e){ return null; }
+}
+// Für Stellen, die eine Adresse direkt öffnen (pdf.js {url}, Links): öffentliche URL, solange der
+// Bucket öffentlich ist; ist er als privat erkannt, signierte URL.
+async function _storageOpenUrl(url){
+  if(_storagePrivat&&_storagePfad(url)){ const s=await _signedStorageUrl(url); if(s) return s; }
+  return url;
+}
+// pdf.js-Dokument laden: erst wie bisher, bei Fehler mit Speicher-URL erneut über signierte URL.
+async function _pdfDokumentLaden(url){
+  try{
+    return await pdfjsLib.getDocument({url:await _storageOpenUrl(url)}).promise;
+  }catch(err){
+    if(!_storagePfad(url)) throw err;
+    const s=await _signedStorageUrl(url);
+    if(!s) throw err;
+    const doc=await pdfjsLib.getDocument({url:s}).promise;
+    _merkeStoragePrivat();
+    return doc;
+  }
+}
+// fetch-Hülle: nur Speicher-URLs werden behandelt, alles andere geht unverändert durch.
+(function(){
+  if(typeof window==='undefined'||typeof window.fetch!=='function') return;
+  const _origFetch=window.fetch.bind(window);
+  function _authReq(input,init,token){
+    const base=(typeof input==='string'?input:input.url);
+    const i=base.indexOf(_STORAGE_PUB);
+    const url=base.slice(0,i)+_STORAGE_AUTH+base.slice(i+_STORAGE_PUB.length);
+    const opts=Object.assign({},init||{});
+    const h=new Headers((init&&init.headers)||(typeof input!=='string'?input.headers:undefined));
+    h.set('apikey',CLOUD_CONFIG.anonKey);
+    h.set('Authorization','Bearer '+token);
+    opts.headers=h;
+    if(!opts.method&&typeof input!=='string'&&input.method) opts.method=input.method;
+    return _origFetch(url,opts);
+  }
+  window.fetch=async function(input,init){
+    if(typeof URL!=='undefined'&&input instanceof URL) input=input.href;
+    let url=null;
+    try{ url=typeof input==='string'?input:(input&&input.url)||null; }catch(e){}
+    if(!_storagePfad(url)||!_sb||MOB_TEST_MODE_OVERRIDE) return _origFetch(input,init);
+    if(_storagePrivat){
+      const token=await _storageToken();
+      return token?_authReq(input,init,token):_origFetch(input,init);
+    }
+    const resp=await _origFetch(input,init);
+    if(![400,401,403,404].includes(resp.status)) return resp;
+    const token=await _storageToken();
+    if(!token) return resp;
+    try{
+      const r2=await _authReq(input,init,token);
+      if(r2.ok){ _merkeStoragePrivat(); return r2; }
+    }catch(e){}
+    return resp;
+  };
+})();
+// Bilder mit Speicher-URL, die nicht laden: einmalig signierte URL einsetzen.
+document.addEventListener('error',ev=>{
+  const img=ev.target;
+  if(!img||img.tagName!=='IMG'||img.dataset.bvSigned) return;
+  const src=img.getAttribute('src')||'';
+  if(!_storagePfad(src)||!_sb||MOB_TEST_MODE_OVERRIDE) return;
+  img.dataset.bvSigned='1';
+  _signedStorageUrl(src).then(s=>{ if(s){ _merkeStoragePrivat(); img.src=s; } });
+},true);
+
 // Direkt eingebettete Strich-Icons (kein externes Icon-Schriftpaket mehr nötig) – zuverlässig,
 // funktioniert garantiert auch bei schlechter/blockierter Verbindung zu Drittanbietern.
 const ICON_PATHS={
@@ -789,7 +893,7 @@ async function _renderPlanThumb(plan){
     const ver=(plan.versions||[]).find(v=>v.v===plan.currentVersion)||plan.versions?.[plan.versions.length-1];
     const src=ver?.pdfUrl;
     if(!src) throw new Error('kein PDF');
-    const doc=await pdfjsLib.getDocument({url:src}).promise;
+    const doc=await _pdfDokumentLaden(src);
     const page=await doc.getPage(1);
     const base=page.getViewport({scale:1});
     const scale=160/base.width;
@@ -848,8 +952,9 @@ async function openPlanViewer(plan){
     // ausgewählt) – sonst wie gewünscht immer frisch von der Cloud laden, nie automatisch
     // zwischenspeichern.
     const offlineBlob=await getOfflinePlanBlob(plan.id);
-    const docSrc=offlineBlob?{data:await offlineBlob.arrayBuffer()}:{url:src};
-    const doc=await pdfjsLib.getDocument(docSrc).promise;
+    const doc=offlineBlob
+      ? await pdfjsLib.getDocument({data:await offlineBlob.arrayBuffer()}).promise
+      : await _pdfDokumentLaden(src);
     const page=await doc.getPage(1);
     const base=page.getViewport({scale:1});
     const area=$('planViewerArea');
