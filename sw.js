@@ -8,7 +8,7 @@
 // wirklich keine Verbindung besteht, wird die zuletzt erfolgreich geladene Version aus dem
 // Zwischenspeicher verwendet.
 
-const CACHE_NAME = 'bauview-cache-v1'; // bei grösseren Änderungen an dieser Datei hochzählen
+const CACHE_NAME = 'bauorbit-cache-v1'; // bei grösseren Änderungen an dieser Datei hochzählen
 
 self.addEventListener('install', event => {
   event.waitUntil(
