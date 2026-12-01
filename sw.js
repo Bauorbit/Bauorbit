@@ -1,4 +1,4 @@
-// BauView Service Worker
+// Bauorbit Service Worker
 // Ermöglicht, dass die App-Oberfläche selbst auch ohne Internetverbindung geladen werden kann.
 // Die eigentlichen Projektdaten (Mängel, Pläne usw.) liegen ohnehin bereits lokal in der
 // Browser-Datenbank (IndexedDB) und sind davon unabhängig.
