@@ -453,7 +453,7 @@ async function uploadPhoto(projectId, blob, tag){
 /* ---------- Firmenfarbe: aus derselben, firmenweiten orgSettings-Tabelle wie im Browser-Tool ---------- */
 // Dadurch übernimmt die Mobile-Version automatisch, was im Browser unter Einstellungen definiert
 // wurde – ohne dass die Farbe hier separat gepflegt werden muss.
-let orgSettings={uiThemeMode:'default',uiBrandColor:'#a8392a',headerLogo:null};
+let orgSettings={uiThemeMode:'default',uiBrandColor:'#000000',headerLogo:null};
 async function fetchOrgSettings(){
   if(MOB_TEST_MODE_OVERRIDE){ orgSettings=MOCK_ORG_SETTINGS; return; }
   try{
@@ -493,7 +493,7 @@ const MOCK_CONTACTS=[
   {id:'demo-c2',projectId:'demo-p1',company:'Elektro Weber GmbH',bkp:'232',contact:'Peter Weber',phones:[{type:'',number:'044 555 66 77'}],email:'p.weber@elektro-weber.ch',street:'Seestrasse 5',zip:'8001',city:'Zürich'},
   {id:'demo-c3',projectId:'demo-p1',company:'Gipser Keller AG',bkp:'',contact:'',phones:[],email:'',street:'',zip:'',city:''},
 ];
-const MOCK_ORG_SETTINGS={uiThemeMode:'default',uiBrandColor:'#a8392a',headerLogo:null};
+const MOCK_ORG_SETTINGS={uiThemeMode:'default',uiBrandColor:'#000000',headerLogo:null};
 let _mockDefectsStore=null; // veränderbare Kopie, damit Status-Änderungen/neue Mängel in der Vorschau sichtbar bleiben
 
 /* ---------- Start ---------- */
@@ -670,7 +670,7 @@ function renderSettingsScreen(){
             <span style="font-size:14.5px" id="setThemeLabel">${orgSettings.uiThemeMode==='brand'?'Firmenfarbe aktiv':'Standard (Schwarz/Weiss/Grau)'}</span>
           </div>
           <div class="mob-color-row" id="setColorRow" style="${orgSettings.uiThemeMode==='brand'?'':'opacity:.4;pointer-events:none'}">
-            <input type="color" id="setColorInput" value="${orgSettings.uiBrandColor||'#a8392a'}">
+            <input type="color" id="setColorInput" value="${orgSettings.uiBrandColor||'#000000'}">
             <span style="font-size:13px;color:var(--muted)">Farbe möglichst nah an eurer Firmenfarbe wählen</span>
           </div>
           <button class="mob-btn-secondary" id="setThemeSaveBtn" style="margin-top:12px">Erscheinungsbild speichern</button>
