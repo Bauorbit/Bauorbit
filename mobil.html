@@ -168,6 +168,18 @@ svg{display:block}
 .zeit-schritt button{width:54px;height:46px;border:1px solid var(--line);border-radius:10px;font-size:22px;flex-shrink:0}
 .zeit-schritt button:active{background:var(--hl)}
 .zeit-schritt input{text-align:center}
+.zeit-uhr{border-radius:14px;padding:14px;margin:14px 0 0;background:#e3f1e8;color:#1a1a1a}
+.zeit-uhr.pause{background:#fbf0d4}
+.zeit-uhr b.uz{display:block;font-size:38px;line-height:1.15;font-variant-numeric:tabular-nums}
+.zeit-uhr p{margin:2px 0 12px;font-size:14.5px}
+.zeit-uhr div{display:flex;gap:10px}
+.zeit-uhr button{flex:1;height:52px;border-radius:12px;font-size:16px;font-weight:600;border:1px solid #1a1a1a;color:#1a1a1a}
+.zeit-uhr button.voll{background:#2f7d4f;border-color:#2f7d4f;color:#fff}
+.zeit-uhr button.stopp{background:#1a1a1a;color:#fff}
+.zeit-start{margin:14px 0 0}
+.zeit-start button{display:block;width:100%;min-height:50px;margin-bottom:8px;padding:8px 14px;border:1px solid var(--line);border-radius:12px;text-align:left;font-size:15px}
+.zeit-start button.voll{background:#2f7d4f;border-color:#2f7d4f;color:#fff;font-weight:600;text-align:center}
+.zeit-start small{display:block;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -1458,18 +1470,55 @@ async function _zeitLaden(){
   try{ p=(await _zeitLauf(_sb.from('zeit_personen').select('*').eq('user_id',state.user.id).eq('geloescht',false)))[0]; }
   catch(e){ if(/PGRST205|42P01/.test(e.code||'')) return 'Die Zeiterfassung ist noch nicht freigeschaltet.'; throw e; }
   if(!p) return 'Dein Konto ist noch nicht in der Zeiterfassung aufgenommen. Die Verwaltung erledigt das unter Personen.';
-  const [stamm,eintraege,monate]=await Promise.all([
+  const [stamm,eintraege,monate,uhr]=await Promise.all([
     _zeitAlle(()=>_sb.from('zeit_stamm').select('*').in('art',['einstellung','projekt','kostenart','absenzart'])),
     _zeitAlle(()=>_sb.from('zeit_eintraege').select('*').eq('person_id',p.id).eq('geloescht',false)),
     _zeitAlle(()=>_sb.from('zeit_monate').select('*').eq('person_id',p.id).eq('geloescht',false)),
+    _zeitUhrHolen(p.id),
   ]);
   const e=stamm.find(x=>x.id==='einstellung');
   if(!e) return 'Die Zeiterfassung ist noch nicht eingerichtet. Das erledigt die Verwaltung.';
   // auch Gelöschte behalten, damit alte Einträge lesbar und die Saldi richtig bleiben
   const map=a=>new Map(stamm.filter(x=>x.art===a).sort((x,y)=>_zeitName(x).localeCompare(_zeitName(y),'de',{numeric:true})).map(x=>[x.id,x]));
   eintraege.sort((a,b)=>a.datum.localeCompare(b.datum)||String(a.data.von||'').localeCompare(String(b.data.von||''))||String(a.data.neu||'').localeCompare(String(b.data.neu||'')));
-  Object.assign(_zeit,{p,E:R.einst(e.data),eintraege,projekte:map('projekt'),kostenarten:map('kostenart'),absenzarten:map('absenzart'),monate:new Map(monate.map(m=>[m.monat,m.status]))});
+  Object.assign(_zeit,{p,uhr,E:R.einst(e.data),eintraege,projekte:map('projekt'),kostenarten:map('kostenart'),absenzarten:map('absenzart'),monate:new Map(monate.map(m=>[m.monat,m.status]))});
   return '';
+}
+/* Laufende Uhr: dieselbe Zeile wie im Werkzeug (R.uhrZeile), darum am Handy starten und am Computer stoppen */
+const _zeitUhrHolen=async pid=>{ const d=((await _zeitLauf(_sb.from('zeit_eintraege').select('data').eq('id','laeuft:'+pid)))[0]||{}).data; return d&&(d.start||d.pause)?d:null; };
+const _zeitUhrText=t=>{ const s=Math.max(0,Math.floor((Date.now()-Date.parse(t.start||t.pause))/1000)), z=n=>String(n).padStart(2,'0'); return `${Math.floor(s/3600)}:${z(Math.floor(s/60)%60)}:${z(s%60)}`; };
+setInterval(()=>{ const x=$('zeitUhr'); if(x&&_zeit.uhr) x.textContent=_zeitUhrText(_zeit.uhr); },1000);
+const _zeitUhrWas=t=>[_zeitName(_zeit.projekte.get(t.projekt)),_zeitName(_zeit.kostenarten.get(t.kostenart))].filter(Boolean).join(', ')||'Ohne Projekt';
+const _zeitUhrNeu=t=>({id:crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2,12),start:new Date().toISOString(),projekt:t.projekt||'',kostenart:t.kostenart||'',phase:t.phase||'',text:t.text||''});
+function _zeitUhrHtml(){
+  const t=_zeit.uhr, hm=x=>new Date(x).toLocaleTimeString('de-CH',{hour:'2-digit',minute:'2-digit'});
+  if(t) return `<div class="zeit-uhr${t.pause?' pause':''}"><b class="uz" id="zeitUhr">${_zeitUhrText(t)}</b><p>${t.pause?`Pause seit ${hm(t.pause)}, vorher `:''}${esc(_zeitUhrWas(t))}${t.start?`, seit ${hm(t.start)}`:''}</p><div>${t.pause?'<button class="voll" data-uhr="weiter">Weiter</button><button data-uhr="ende">Beenden</button>':'<button data-uhr="pause">Pause</button><button class="stopp" data-uhr="stopp">Stopp</button>'}</div></div>`;
+  if(_zeit.datum!==R.heute()) return '';
+  // häufigste Arbeiten der letzten 45 Tage
+  const g={}, ab=R.plus(R.heute(),-45); _zeit.eintraege.forEach(e=>{ if(e.art!=='arbeit'||e.datum<ab) return; const P=_zeit.projekte.get(e.data.projekt); if(e.data.projekt&&(!P||P.geloescht||P.data.status==='abgeschlossen')) return; const k=[e.data.projekt||'',e.data.kostenart||'',e.data.phase||''].join('|'); g[k]=(g[k]||0)+1; });
+  return `<div class="zeit-start"><button class="voll" data-uhr="start" data-q="||">Uhr starten</button>${Object.keys(g).filter(k=>k!=='||').sort((a,b)=>g[b]-g[a]).slice(0,3).map(k=>{ const [projekt,kostenart,phase]=k.split('|'); return `<button data-uhr="start" data-q="${esc(k)}">${esc(_zeitName(_zeit.projekte.get(projekt))||_zeitName(_zeit.kostenarten.get(kostenart)))}<small>${esc([projekt?_zeitName(_zeit.kostenarten.get(kostenart)):'',phase?'Phase '+phase:''].filter(Boolean).join(', '))||'Uhr starten'}</small></button>`; }).join('')}</div>`;
+}
+async function _zeitUhrTun(knopf){
+  const art=knopf.dataset.uhr; $('zeitBody').querySelectorAll('[data-uhr]').forEach(b=>b.disabled=true);
+  try{
+    const z=_zeit, t=await _zeitUhrHolen(z.p.id), setze=x=>R.uhrZeile(z.p.id,x||{}); // frisch holen: vielleicht am Computer gestoppt
+    let nach=null;
+    if(art==='start'){ if(t) throw Object.assign(new Error('Auf einem anderen Gerät läuft schon eine Uhr.'),{eigen:true}); const [projekt,kostenart,phase]=knopf.dataset.q.split('|'); nach=_zeitUhrNeu({projekt,kostenart,phase}); }
+    else if(!t||(t.id||t.pause)!==(z.uhr.id||z.uhr.pause)) throw Object.assign(new Error('Die Uhr wurde auf einem anderen Gerät geändert.'),{eigen:true});
+    else if(art==='weiter') nach=_zeitUhrNeu(t);
+    else if(art==='pause') nach={pause:new Date().toISOString(),projekt:t.projekt,kostenart:t.kostenart,phase:t.phase,text:t.text};
+    const b=t&&t.start?R.uhrBuchung(z.E,t.start,Date.now()):null;
+    if(b){
+      if(b.lang||(!t.projekt&&!t.kostenart)||(z.E.kommentarPflicht&&!t.text)) return _zeitFormArbeit(Object.assign({},t,b,b.lang?{bis:'',stunden:0}:{}),setze(nach));
+      await _zeitOffen([b.datum]);
+      await _zeitLauf(_sb.from('zeit_eintraege').upsert([_zeitArbeit(t.id,b.datum,b.stunden,{projekt:t.projekt,kostenart:t.kostenart,phase:t.phase||'',text:t.text||'',von:b.von,bis:b.bis}),setze(nach)]));
+      toast(`${_zeitH(b.stunden)} Std. gebucht`);
+    }else{
+      await _zeitLauf(_sb.from('zeit_eintraege').upsert([setze(nach)]));
+      if(t&&t.start) toast('Unter einer Minute, nicht gebucht');
+    }
+  }catch(err){ alert(_zeitFehlerText(err)); }
+  await _zeitNeu();
 }
 const _zeitName=x=>x?[x.data.code||x.data.nr,x.data.name].filter(Boolean).join(' '):'';
 const _zeitH=h=>R.r2(Number(h)||0).toFixed(2).replace('-0.00','0.00').replace('-','−');
@@ -1517,14 +1566,16 @@ function _zeitTag(){
       <div class="mob-stat"><div class="n" id="zeitSaldo">${_zeitVz(sa)}</div><div class="l">Saldo Std. bis gestern</div></div>
       <div class="mob-stat"><div class="n" id="zeitFerien">${fe.tagStd?_zeitH(fe.rest/fe.tagStd):_zeitH(fe.rest)}</div><div class="l">${fe.tagStd?'Ferientage':'Ferienstunden'} übrig ${d.slice(0,4)}</div></div>
     </div>
+    ${_zeitUhrHtml()}
     <p class="zeit-info" id="zeitSumme">${fr?esc(fr.name)+(fr.anteil<1?' (halber Tag frei)':'')+'. ':''}${s.soll||s.verbucht?`${_zeitH(s.verbucht)} von ${_zeitH(s.soll+s.vorhol)} Std. erfasst.`:'Kein Arbeitstag.'}</p>
     ${zu?`<p class="zeit-warn" id="zeitZu">${esc(zu)}</p>`:''}
     <div id="zeitListe">${l.map(e=>{
-      const sub=[e.art==='arbeit'&&e.data.projekt?_zeitName(z.kostenarten.get(e.data.kostenart)):'',e.data.von?e.data.von+'–'+e.data.bis:'',e.data.text,e.abrechnung_id?'abgerechnet':''].filter(Boolean).join(' · ');
+      const sub=[e.art==='arbeit'&&e.data.projekt?_zeitName(z.kostenarten.get(e.data.kostenart)):'',e.data.von?e.data.von+'–'+e.data.bis:'',e.data.text,e.data.antrag==='offen'?'beantragt':'',e.abrechnung_id?'abgerechnet':''].filter(Boolean).join(' · ');
       return `<div class="mob-card"><div class="mob-card-main"><div class="mob-card-title">${esc(_zeitTitel(e))}</div>${sub?`<div class="mob-card-sub">${esc(sub)}</div>`:''}</div><b>${_zeitH(e.stunden)}</b>${zu||e.abrechnung_id||e.art==='korrektur'?'':`<button class="zeit-weg" data-weg="${esc(e.id)}" aria-label="Eintrag löschen">${ICON('trash',20)}</button>`}</div>`;
     }).join('')||'<p class="zeit-info">Noch nichts erfasst.</p>'}</div>
     ${zu?'':`<button class="mob-btn-primary" id="zeitArbeit" style="max-width:none">Stunden erfassen</button><button class="mob-btn-secondary" id="zeitAbsenz" style="margin-top:10px">Absenz eintragen</button>`}`;
   const geh=x=>{ _zeit.datum=x; _zeitTag(); };
+  $('zeitBody').querySelectorAll('button[data-uhr]').forEach(b=>b.onclick=()=>_zeitUhrTun(b));
   $('zeitVor').onclick=()=>geh(R.plus(d,-1));
   $('zeitNach').onclick=()=>geh(R.plus(d,1));
   $('zeitDatum').onchange=e=>{ if(e.target.value) geh(e.target.value); };
@@ -1573,7 +1624,11 @@ function _zeitForm(html,knopf,zeilen){
 }
 // Zeile wie im Werkzeug (kern.js, neuerEintrag)
 const _zeitZeile=(id,datum,art,stunden,data)=>({id,person_id:_zeit.p.id,datum,art,stunden,abrechnung_id:null,geloescht:false,data:Object.assign(data,{neu:new Date().toISOString()})});
-function _zeitFormArbeit(){
+const _zeitArbeit=(id,datum,h,d)=>{ const P=_zeit.projekte.get(d.projekt), K=_zeit.kostenarten.get(d.kostenart); return _zeitZeile(id,datum,'arbeit',h,Object.assign({angeordnet:false,
+  verrechenbar:!!P&&P.data.produktiv!==false&&P.data.verrechenbar!==false&&!(K&&K.data.verrechenbar===false),
+  qualifikation:_zeit.p.data.qualifikation||'',kostenstelle:_zeit.p.data.kostenstelle||''},d)); };
+// uhr/uhrNach: Stopp ohne Projekt oder Kommentar. Eintrag und neuer Stand der Uhr gehen zusammen hoch
+function _zeitFormArbeit(uhr,uhrNach){
   const z=_zeit, vb=z.E.erfassung==='vonbis', raster=Number(z.E.raster)||0.25;
   const pr=_zeitGueltig(z.projekte).filter(x=>x.data.status!=='abgeschlossen'), letzt=[];
   for(let i=z.eintraege.length-1;i>=0&&letzt.length<5;i--){ const p=pr.find(x=>x.id===z.eintraege[i].data.projekt); if(p&&!letzt.includes(p)) letzt.push(p); }
@@ -1585,17 +1640,16 @@ function _zeitFormArbeit(){
     ${_zeitFeld('Stunden',`<div class="zeit-schritt"><button type="button" id="zfMinus" aria-label="Weniger">−</button><input id="zfStunden" inputmode="decimal" autocomplete="off" placeholder="3.5 oder 3:30"><button type="button" id="zfPlus" aria-label="Mehr">+</button></div>`)}
     ${_zeitFeld('Kommentar'+(z.E.kommentarPflicht?' (Pflicht)':''),'<textarea id="zfText" rows="3"></textarea>')}`,'Eintragen',idFuer=>{
       const von=vb?$('zfVon').value:'', bis=vb?$('zfBis').value:'', projekt=$('zfProjekt').value, kostenart=$('zfKostenart').value, text=$('zfText').value.trim(), datum=$('zfDatum').value;
-      const h=R.runde(R.stundenText($('zfStunden').value)||R.dauer(von,bis)||0,z.E.raster,z.E.runden), P=z.projekte.get(projekt), K=z.kostenarten.get(kostenart);
+      const h=R.runde(R.stundenText($('zfStunden').value)||R.dauer(von,bis)||0,z.E.raster,z.E.runden), gleich=uhr&&!vb&&h===uhr.stunden&&datum===uhr.datum;
       if(!datum) throw 'Datum fehlt.';
       if(!projekt&&!kostenart) throw 'Projekt oder Kostenart wählen.';
       if(vb&&!(von&&bis)) throw 'Beginn und Ende angeben.';
       if(!(h>0)) throw 'Stunden fehlen. Beispiele: 3.5, 3:30, 45m.';
       if(h>24) throw 'Mehr als 24 Stunden an einem Tag.';
       if(z.E.kommentarPflicht&&!text) throw 'Kommentar fehlt.';
-      return [_zeitZeile(idFuer('arbeit'),datum,'arbeit',h,{projekt,kostenart,phase:'',text,von,bis,angeordnet:false,
-        verrechenbar:!!P&&P.data.produktiv!==false&&P.data.verrechenbar!==false&&!(K&&K.data.verrechenbar===false),
-        qualifikation:z.p.data.qualifikation||'',kostenstelle:z.p.data.kostenstelle||''})];
+      return [_zeitArbeit(uhr?uhr.id:idFuer('arbeit'),datum,h,{projekt,kostenart,phase:uhr?uhr.phase||'':'',text,von:gleich?uhr.von:von,bis:gleich?uhr.bis:bis})].concat(uhr?[uhrNach]:[]);
     });
+  if(uhr){ $('zfDatum').value=uhr.datum; $('zfProjekt').value=uhr.projekt||''; $('zfKostenart').value=uhr.kostenart||''; $('zfText').value=uhr.text||''; $('zfStunden').value=uhr.stunden?_zeitH(uhr.stunden):''; if(vb){ $('zfVon').value=uhr.von; $('zfBis').value=uhr.bis; } }
   const schritt=n=>{ const i=$('zfStunden'); i.value=_zeitH(Math.max(0,R.runde((R.stundenText(i.value)||0)+n*raster,raster))); };
   $('zfMinus').onclick=()=>schritt(-1); $('zfPlus').onclick=()=>schritt(1);
   if(vb) ['zfVon','zfBis'].forEach(i=>$(i).onchange=()=>{ const h=R.dauer($('zfVon').value,$('zfBis').value); if(h) $('zfStunden').value=_zeitH(R.runde(h,z.E.raster,z.E.runden)); });
@@ -1618,7 +1672,8 @@ function _zeitFormAbsenz(){
       const l=plan(), absenzart=$('zfArt').value, text=$('zfText').value.trim();
       if(!absenzart) throw 'Art der Absenz wählen.';
       if(!l.length) throw $('zfUmfang').value==='stunden'?'Stunden fehlen.':'Kein Arbeitstag im Zeitraum.';
-      return l.map(x=>_zeitZeile(idFuer(x.d),x.d,'absenz',x.h,{absenzart,text}));
+      const an=R.brauchtAntrag(z.E,(z.absenzarten.get(absenzart)||{}).data)&&z.p.rolle!=='verwaltung'?{antrag:'offen',antragId:idFuer('antrag')}:{}; // wie antragNoetig im Werkzeug
+      return l.map(x=>_zeitZeile(idFuer(x.d),x.d,'absenz',x.h,Object.assign({absenzart,text},an)));
     });
   const info=()=>{
     const l=plan(), std=$('zfUmfang').value==='stunden', alt=new Set(z.eintraege.filter(e=>e.art!=='korrektur'&&l.some(x=>x.d===e.datum)).map(e=>e.datum)).size;
